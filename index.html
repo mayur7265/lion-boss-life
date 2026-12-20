@@ -17,7 +17,9 @@
     #knob { position: absolute; left: 32px; top: 32px; width: 58px; height: 58px; border-radius: 50%; background: #ffffffdd; }
     button { font: 800 16px system-ui; cursor: pointer; }
     #action { position: fixed; right: 22px; bottom: max(35px, env(safe-area-inset-bottom)); min-width: 110px; height: 82px; padding: 0 14px; border: 3px solid #fff9; border-radius: 44px; background: #ffb800; color: #3a2600; }
-    #empire { position: fixed; top: max(60px, calc(env(safe-area-inset-top) + 52px)); left: 12px; border: 0; border-radius: 20px; padding: 8px 14px; background: #ffb800; color: #3a2600; }
+    #hit { position: fixed; right: 34px; bottom: max(130px, calc(env(safe-area-inset-bottom) + 130px)); width: 76px; height: 76px; border: 3px solid #fff9; border-radius: 50%; background: #e03030; color: white; font-size: 30px; }
+    #empire { position: fixed; top: max(98px, calc(env(safe-area-inset-top) + 90px)); left: 12px; border: 0; border-radius: 20px; padding: 8px 14px; background: #ffb800; color: #3a2600; }
+    #level { position: fixed; top: max(58px, calc(env(safe-area-inset-top) + 50px)); left: 12px; padding: 7px 12px; border-radius: 18px; background: #000a; color: white; font-size: 13px; font-weight: 800; pointer-events: none; }
     #modal { position: fixed; inset: 0; z-index: 3; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: #fff; background: #000c; }
     #modal h2 { margin: 0; text-align: center; }
     #items { display: flex; flex-direction: column; gap: 8px; width: min(90vw, 380px); max-height: 65vh; overflow-y: auto; }
@@ -31,7 +33,9 @@
   <canvas id="game"></canvas>
   <div id="hud"><div id="cash" class="pill">💰 $0</div><div id="message" class="pill">Collect cash 💵</div></div>
   <button id="empire">💼 Empire</button>
+  <div id="level">⭐ Lv 1 · XP 0/40</div>
   <div id="joystick"><div id="knob"></div></div>
+  <button id="hit" aria-label="Punch nearby enemy">👊</button>
   <button id="action" disabled>—</button>
   <div id="modal"><h2 id="modalTitle"></h2><div id="items"></div><button id="close">Close</button></div>
   <script>
@@ -39,12 +43,13 @@
       const canvas = document.querySelector("#game");
       const ctx = canvas.getContext("2d");
       const cashLabel = document.querySelector("#cash");
+      const levelLabel = document.querySelector("#level");
       const message = document.querySelector("#message");
       const action = document.querySelector("#action");
+      const hitButton = document.querySelector("#hit");
       const modal = document.querySelector("#modal");
       const items = document.querySelector("#items");
       const W = 1400, H = 1000;
-      const player = { x: 700, y: 570, a: 0 };
       const keys = new Set();
       const input = { x: 0, y: 0 };
       const prices = { bike: 300, car: 800, heli: 2000 };
@@ -57,7 +62,9 @@
         { name: "Juice Stall", emoji: "🍹", cost: 200, income: 2 },
         { name: "Mobile Shop", emoji: "📱", cost: 1000, income: 8 },
         { name: "Restaurant", emoji: "🍔", cost: 4000, income: 25 },
-        { name: "Hotel", emoji: "🏨", cost: 15000, income: 90 }
+        { name: "Hotel", emoji: "🏨", cost: 15000, income: 90 },
+        { name: "Casino", emoji: "🎰", cost: 60000, income: 350 },
+        { name: "Airline", emoji: "✈️", cost: 250000, income: 1500 }
       ];
       const outfits = [
         { name: "White Suit", color: "#fff", price: 0 },
@@ -77,18 +84,98 @@
       } catch {
         state = null;
       }
-      state = state || { cash: 0, owned: {}, businessLevels: [0, 0, 0, 0], outfits: [true, false, false, false], outfit: 0, cars: [false, false, false, false], car: 0 };
-      state.businessLevels = Array.isArray(state.businessLevels) ? state.businessLevels : [0, 0, 0, 0];
+      state = state || { cash: 0, owned: {}, businessLevels: [0, 0, 0, 0, 0, 0], outfits: [true, false, false, false], outfit: 0, cars: [false, false, false, false], car: 0, level: 1, xp: 0, mission: 0, coinsCollected: 0, thugKills: 0, donKills: 0, bossDefeated: false };
+      state.businessLevels = Array.isArray(state.businessLevels) ? state.businessLevels : [0, 0, 0, 0, 0, 0];
       state.outfits = Array.isArray(state.outfits) ? state.outfits : [true, false, false, false];
       state.cars = Array.isArray(state.cars) ? state.cars : [false, false, false, false];
-      let ride = null, nearby = null, elapsed = 0, lastTime = 0, noticeUntil = 0;
+      state.level = Math.max(1, Number(state.level) || 1);
+      state.xp = Math.max(0, Number(state.xp) || 0);
+      state.mission = Math.max(0, Number(state.mission) || 0);
+      state.coinsCollected = Math.max(0, Number(state.coinsCollected) || 0);
+      state.thugKills = Math.max(0, Number(state.thugKills) || 0);
+      state.donKills = Math.max(0, Number(state.donKills) || 0);
+      let ride = null, nearby = null, elapsed = 0, lastTime = 0, noticeUntil = 0, hitCooldown = 0, punchFx = 0, lastDamage = 10;
       let coins = [];
+      const player = { x: 700, y: 570, a: 0, hp: 100 };
+      const powers = { strength: 0, speed: 0, shield: 0 };
+      const foodTypes = [
+        { kind: "strength", emoji: "🍗", message: "💪 Strength boost! Double punch power" },
+        { kind: "speed", emoji: "🥤", message: "⚡ Speed boost!" },
+        { kind: "shield", emoji: "🍎", message: "🛡️ Shield active!" }
+      ];
+      const foods = [];
+      const enemies = [];
+      const effects = [];
+      const boss = { x: 260, y: 200, hp: 100, cooldown: 0, active: false };
+      const missions = [
+        { text: "Collect 15 coins 💵", done: () => state.coinsCollected >= 15, reward: 100 },
+        { text: "Walk to the pool 🏊", done: () => distance(player, { x: 1150, y: 460 }) < 50, reward: 150 },
+        { text: "Ride a vehicle to the helipad 🚁", done: () => ride && distance(player, { x: 1150, y: 200 }) < 70, reward: 250 },
+        { text: "Visit the car showroom 🚘", done: () => distance(player, { x: 980, y: 850 }) < 70, reward: 200 },
+        { text: "Defeat the Rhino boss 🦏", done: () => state.bossDefeated, reward: 1000 },
+        { text: "Rob 3 thugs 🥷", done: () => state.thugKills >= 3, reward: 300 },
+        { text: "Beat a Rival Don 😈", done: () => state.donKills >= 1, reward: 1500 },
+        { text: "Buy your first business 💼", done: () => state.businessLevels.some(level => level > 0), reward: 300 },
+        { text: "Buy the bike 🏍️", done: () => state.owned.bike, reward: 150 },
+        { text: "Ride the bike to the pool", done: () => ride?.kind === "bike" && distance(player, { x: 1150, y: 460 }) < 55, reward: 200 },
+        { text: "Own 3 businesses", done: () => state.businessLevels.filter(level => level > 0).length >= 3, reward: 500 },
+        { text: "Buy a car 🚘", done: () => state.owned.car, reward: 300 },
+        { text: "Buy a new suit 👔", done: () => state.outfits.some((owned, i) => i > 0 && owned), reward: 300 },
+        { text: "Hold $5,000 cash", done: () => state.cash >= 5000, reward: 500 },
+        { text: "Buy the helicopter 🚁", done: () => state.owned.heli, reward: 800 },
+        { text: "Fly the helicopter to the mansion", done: () => ride?.kind === "heli" && distance(player, { x: 700, y: 335 }) < 60, reward: 800 },
+        { text: "Buy a Red Sports car", done: () => state.cars[1], reward: 600 },
+        { text: "Own all 6 businesses", done: () => state.businessLevels.filter(level => level > 0).length >= 6, reward: 15000 },
+        { text: "Reach $500/sec income", done: () => income() >= 500, reward: 20000 },
+        { text: "Collect 150 coins", done: () => state.coinsCollected >= 150, reward: 800 },
+        { text: "Hold $25,000 cash", done: () => state.cash >= 25000, reward: 2000 },
+        { text: "Buy a Hotel 🏨", done: () => state.businessLevels[3] > 0, reward: 2500 },
+        { text: "Upgrade any business to level 5", done: () => state.businessLevels.some(level => level >= 5), reward: 2000 },
+        { text: "Buy a Casino 🎰", done: () => state.businessLevels[4] > 0, reward: 5000 },
+        { text: "Hold $100,000 cash", done: () => state.cash >= 100000, reward: 8000 },
+        { text: "Buy the Blue Hyper 🏎️", done: () => state.cars[3], reward: 6000 },
+        { text: "Become a Billionaire 👑", done: () => state.cash >= 1000000, reward: 100000 }
+      ];
       const trees = Array.from({ length: 34 }, (_, i) => ({ x: (i * 397 + 80) % W, y: (i * 251 + 40) % H, r: 18 + i % 4 * 5 })).filter(t => t.y < 520 || t.y > 780);
       const save = () => {
         try { localStorage.setItem("lionBossLife", JSON.stringify(state)); } catch {}
       };
       const say = text => { message.textContent = text; noticeUntil = performance.now() + 2300; };
       const income = () => businesses.reduce((sum, b, i) => sum + b.income * (state.businessLevels[i] || 0), 0);
+      const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      const xpNeeded = () => 40 + 25 * (state.level - 1);
+      const enemyMaxHp = enemy => enemy.big ? 60 + 30 * state.level : 24 + 12 * state.level;
+      function addXp(amount) {
+        state.xp += amount;
+        let leveled = false;
+        while (state.xp >= xpNeeded()) {
+          state.xp -= xpNeeded();
+          state.level++;
+          player.hp = 100;
+          enemies.forEach(enemy => { if (!enemy.dead) enemy.hp = enemyMaxHp(enemy); });
+          leveled = true;
+        }
+        if (leveled) say(`⬆️ LEVEL ${state.level}! Enemies are stronger now`);
+        save();
+      }
+      function blockedPoint(x, y) {
+        return (x > 460 && x < 940 && y > 80 && y < 330) ||
+          (x > 1000 && x < 1300 && y > 350 && y < 560) ||
+          (x > 800 && x < 1160 && y > 770 && y < 950) ||
+          (x > 50 && x < 230 && y > 320 && y < 450) ||
+          distance({ x, y }, { x: 700, y: 430 }) < 65;
+      }
+      function spawnPoint(minDistance = 180) {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          const point = { x: 28 + Math.random() * (W - 56), y: 28 + Math.random() * (H - 56) };
+          if (!blockedPoint(point.x, point.y) && distance(point, player) > minDistance) return point;
+        }
+        return { x: 300, y: 500 };
+      }
+      function createEnemy(big = false) {
+        const point = spawnPoint(big ? 350 : 240);
+        return { ...point, hp: big ? 60 + 30 * state.level : 24 + 12 * state.level, big, dead: 0, cooldown: 0 };
+      }
       const spawnCoin = () => {
         let c;
         do { c = { x: 30 + Math.random() * (W - 60), y: 30 + Math.random() * (H - 60) }; }
@@ -96,6 +183,12 @@
         return c;
       };
       coins = Array.from({ length: 24 }, spawnCoin);
+      for (let i = 0; i < 9; i++) enemies.push(createEnemy(i >= 7));
+      for (let i = 0; i < 5; i++) {
+        const point = spawnPoint(80), food = foodTypes[i % foodTypes.length];
+        foods.push({ ...point, kind: food.kind, emoji: food.emoji });
+      }
+      if (state.mission === 4 && !state.bossDefeated) boss.active = true;
       const fit = () => {
         const dpr = Math.min(devicePixelRatio || 1, 2);
         canvas.width = innerWidth * dpr;
@@ -193,6 +286,49 @@
         });
       }
       action.addEventListener("click", activate);
+      function attack() {
+        if (hitCooldown > 0) return;
+        hitCooldown = .38;
+        punchFx = .22;
+        const damage = (12 + 3 * (state.level - 1)) * (powers.strength > 0 ? 2 : 1);
+        let target = null, nearest = 78;
+        enemies.forEach(enemy => {
+          if (enemy.dead > 0) return;
+          const d = distance(player, enemy);
+          if (d < nearest) { target = enemy; nearest = d; }
+        });
+        if (target) {
+          target.hp -= damage;
+          const d = Math.max(nearest, 1);
+          target.x += (target.x - player.x) / d * 22;
+          target.y += (target.y - player.y) / d * 22;
+          if (target.hp <= 0) {
+            target.dead = 8;
+            const reward = target.big ? 500 : 30 + Math.floor(Math.random() * 90);
+            state.cash += reward;
+            if (target.big) state.donKills++;
+            else state.thugKills++;
+            effects.push({ x: target.x, y: target.y, text: `+$${reward}`, time: 1.2 });
+            addXp(target.big ? 60 : 12);
+            save();
+            say(`💰 Robbed $${reward} from ${target.big ? "the Rival Don" : "a thug"}!`);
+          }
+          return;
+        }
+        if (boss.active && boss.hp > 0 && distance(player, boss) < 82) {
+          boss.hp -= damage;
+          if (boss.hp <= 0) {
+            state.bossDefeated = true;
+            state.cash += 1000;
+            addXp(100);
+            say("🏆 Rhino boss defeated! +$1000");
+            save();
+          } else {
+            say("💥 Hit the Rhino!");
+          }
+        }
+      }
+      hitButton.addEventListener("click", attack);
       function draw(t) {
         const w = innerWidth, h = innerHeight, scale = Math.max(.65, Math.min(w, h) / 440);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -215,6 +351,26 @@
         ctx.fillStyle = "#dfe6ee"; ctx.fillRect(820, 790, 320, 150); ctx.fillStyle = "#1b1b1b"; ctx.fillRect(820, 790, 320, 18); ctx.fillStyle = "#ffd23f"; ctx.font = "800 14px system-ui"; ctx.fillText("CAR SHOWROOM", 980, 804); ctx.font = "34px serif"; ctx.fillText("🚘 🏎️ 🚙", 980, 866);
         vehicles.forEach(v => { ctx.font = "32px serif"; ctx.fillText(v.emoji, v.x, v.y + 10); });
         coins.forEach(c => { ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(c.x, c.y + Math.sin(t * 4 + c.x) * 2, 9, 0, 7); ctx.fill(); ctx.strokeStyle = "#b8860b"; ctx.stroke(); ctx.fillStyle = "#b8860b"; ctx.font = "800 11px system-ui"; ctx.fillText("$", c.x, c.y + 4); });
+        foods.forEach(food => {
+          ctx.font = "27px serif";
+          ctx.fillText(food.emoji, food.x, food.y + Math.sin(t * 4 + food.x) * 3);
+          ctx.fillStyle = "#fff"; ctx.font = "10px system-ui"; ctx.fillText(food.kind.toUpperCase(), food.x, food.y + 18);
+        });
+        enemies.forEach(enemy => {
+          if (enemy.dead > 0) return;
+          ctx.font = enemy.big ? "38px serif" : "30px serif";
+          ctx.fillText(enemy.big ? "😈" : "🥷", enemy.x, enemy.y + 9);
+          ctx.fillStyle = "#000a"; ctx.fillRect(enemy.x - 22, enemy.y - 27, 44, 6);
+          ctx.fillStyle = enemy.big ? "#a020f0" : "#e03030";
+          ctx.fillRect(enemy.x - 22, enemy.y - 27, 44 * Math.max(0, enemy.hp / enemyMaxHp(enemy)), 6);
+          ctx.fillStyle = "#fff"; ctx.font = "10px system-ui";
+          ctx.fillText(enemy.big ? `Don Lv${state.level}` : `Thug Lv${state.level}`, enemy.x, enemy.y - 32);
+        });
+        if (boss.active && boss.hp > 0) {
+          ctx.font = "44px serif"; ctx.fillText("🦏", boss.x, boss.y + 14);
+          ctx.fillStyle = "#000a"; ctx.fillRect(boss.x - 32, boss.y - 39, 64, 7);
+          ctx.fillStyle = "#e03030"; ctx.fillRect(boss.x - 32, boss.y - 39, 64 * Math.max(0, boss.hp / 100), 7);
+        }
         if (ride) { ctx.font = "25px serif"; ctx.fillText("🦁", player.x, player.y - 12); }
         else {
           ctx.fillStyle = outfits[state.outfit]?.color || "#fff";
@@ -222,6 +378,20 @@
           ctx.strokeStyle = "#d9a52b"; ctx.lineWidth = 3; ctx.stroke();
           ctx.font = "25px serif"; ctx.fillText("🦁", player.x, player.y + 7);
         }
+        if (player.hp < 100) {
+          ctx.fillStyle = "#000a"; ctx.fillRect(player.x - 25, player.y - 34, 50, 6);
+          ctx.fillStyle = "#3cd35a"; ctx.fillRect(player.x - 25, player.y - 34, 50 * Math.max(0, player.hp / 100), 6);
+        }
+        if (punchFx > 0) {
+          ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.beginPath();
+          ctx.arc(player.x, player.y, 26 + (1 - punchFx / .22) * 26, 0, Math.PI * 2); ctx.stroke();
+        }
+        effects.forEach(effect => {
+          ctx.globalAlpha = Math.min(1, effect.time);
+          ctx.fillStyle = "#fff"; ctx.font = "800 16px system-ui";
+          ctx.fillText(effect.text, effect.x, effect.y - (1.2 - effect.time) * 25);
+        });
+        ctx.globalAlpha = 1;
         ctx.textAlign = "left";
       }
       function loop(now) {
@@ -233,14 +403,78 @@
         if (keys.has("s") || keys.has("arrowdown")) dy++;
         const magnitude = Math.min(1, Math.hypot(dx, dy));
         if (magnitude > .05) {
-          const speed = ride ? ride.speed : 130, target = ride || player;
+          const speed = ride ? ride.speed : 130 * (powers.speed > 0 ? 1.5 : 1), target = ride || player;
           target.x = Math.max(12, Math.min(W - 12, target.x + dx / Math.hypot(dx, dy) * speed * magnitude * dt));
           target.y = Math.max(12, Math.min(H - 12, target.y + dy / Math.hypot(dx, dy) * speed * magnitude * dt));
           if (ride) { player.x = ride.x; player.y = ride.y; }
         }
         for (let i = 0; i < coins.length; i++) {
-          if (Math.hypot(coins[i].x - player.x, coins[i].y - player.y) < 28) { state.cash += 10; coins[i] = spawnCoin(); save(); }
+          if (distance(coins[i], player) < 28) {
+            state.cash += 10; state.coinsCollected++; coins[i] = spawnCoin();
+            effects.push({ x: player.x, y: player.y - 20, text: "+$10", time: 1.2 }); save();
+          }
         }
+        foods.forEach(food => {
+          if (distance(food, player) < 32) {
+            powers[food.kind] = 12;
+            player.hp = Math.min(100, player.hp + 30);
+            say(foodTypes.find(type => type.kind === food.kind).message);
+            const point = spawnPoint(60), replacement = foodTypes[Math.floor(Math.random() * foodTypes.length)];
+            Object.assign(food, point, { kind: replacement.kind, emoji: replacement.emoji });
+          }
+        });
+        for (const kind of Object.keys(powers)) powers[kind] = Math.max(0, powers[kind] - dt);
+        hitCooldown = Math.max(0, hitCooldown - dt);
+        punchFx = Math.max(0, punchFx - dt);
+        effects.forEach(effect => { effect.time -= dt; effect.y -= 12 * dt; });
+        while (effects.length && effects[0].time <= 0) effects.shift();
+
+        const inVehicle = ride?.kind === "heli";
+        enemies.forEach(enemy => {
+          if (enemy.dead > 0) {
+            enemy.dead -= dt;
+            if (enemy.dead <= 0) {
+              const point = spawnPoint(enemy.big ? 350 : 240);
+              Object.assign(enemy, point, { hp: enemyMaxHp(enemy), cooldown: 0 });
+            }
+            return;
+          }
+          const d = distance(player, enemy);
+          const chaseSpeed = Math.min(110, (enemy.big ? 65 : 50) + 8 * state.level);
+          enemy.cooldown -= dt;
+          if (d < 420 && d > 32) {
+            enemy.x += (player.x - enemy.x) / d * chaseSpeed * dt;
+            enemy.y += (player.y - enemy.y) / d * chaseSpeed * dt;
+          }
+          if (d < (inVehicle ? 110 : 38) && enemy.cooldown <= 0) {
+            const hit = (enemy.big ? 6 + 3 * state.level : 3 + 2 * state.level) *
+              (inVehicle ? .5 : 1) * (powers.shield > 0 ? .4 : 1);
+            player.hp -= hit; lastDamage = 0; enemy.cooldown = 1;
+            if (inVehicle) enemy.fire = .2;
+          }
+        });
+        if (boss.active && boss.hp > 0) {
+          const d = distance(player, boss);
+          if (d > 34) {
+            boss.x += (player.x - boss.x) / d * 95 * dt;
+            boss.y += (player.y - boss.y) / d * 95 * dt;
+          }
+          boss.cooldown -= dt;
+          if (d < 42 && boss.cooldown <= 0) {
+            player.hp -= 10 * (powers.shield > 0 ? .4 : 1);
+            lastDamage = 0; boss.cooldown = .9;
+          }
+        }
+        if (player.hp <= 0) {
+          player.hp = 100;
+          state.cash = Math.max(0, state.cash - Math.floor(state.cash * .05));
+          player.x = 700; player.y = 570; ride = null; lastDamage = 0;
+          if (boss.active && !state.bossDefeated) { boss.hp = 100; boss.x = 260; boss.y = 200; }
+          say("Knocked out! Lost 5% cash 😵"); save();
+        }
+        lastDamage += dt;
+        if (lastDamage > 3) player.hp = Math.min(100, player.hp + dt * 8);
+
         nearby = null;
         if (!ride) {
           for (const v of vehicles) if (Math.hypot(v.x - player.x, v.y - player.y) < 60) nearby = { kind: "vehicle", vehicle: v };
@@ -251,8 +485,17 @@
         action.textContent = ride ? "Exit" : nearby?.kind === "vehicle" ? (state.owned[nearby.vehicle.kind] ? "Ride" : `Buy $${prices[nearby.vehicle.kind]}`) : nearby ? "Open" : "—";
         elapsed += dt;
         if (elapsed >= 1) { state.cash += Math.floor(income() * elapsed); elapsed %= 1; save(); }
+        const mission = missions[state.mission];
+        if (mission && mission.done()) {
+          state.cash += mission.reward; state.mission++;
+          addXp(25); save(); say(`✅ Mission complete! +$${mission.reward}`);
+          if (state.mission === 4 && !state.bossDefeated) { boss.active = true; boss.hp = 100; }
+        }
         updateCash();
-        if (performance.now() > noticeUntil) message.textContent = nearby?.kind === "vehicle" ? nearby.vehicle.emoji + " Vehicle nearby" : "Collect cash 💵";
+        const activePowers = Object.entries(powers).filter(([, time]) => time > 0).map(([kind, time]) =>
+          `${kind === "strength" ? "💪" : kind === "speed" ? "⚡" : "🛡️"}${Math.ceil(time)}s`).join(" ");
+        levelLabel.textContent = `⭐ Lv ${state.level} · XP ${state.xp}/${xpNeeded()} · ❤️ ${Math.ceil(player.hp)}${activePowers ? " · " + activePowers : ""}`;
+        if (performance.now() > noticeUntil) message.textContent = missions[state.mission]?.text || "All missions complete! 🏆";
         draw(now / 1000);
         requestAnimationFrame(loop);
       }
