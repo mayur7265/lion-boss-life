@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3c8a2e">
+  <meta name="description" content="Play Lion Boss Life, a free open-world lion lifestyle game.">
+  <title>Lion Boss Life</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; touch-action: none; user-select: none; font-family: system-ui, sans-serif; }
+    body { background: #3c8a2e; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #hud { position: fixed; top: max(12px, env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; justify-content: space-between; gap: 8px; color: white; font-weight: 800; pointer-events: none; }
+    .pill { max-width: 70%; padding: 8px 14px; border-radius: 22px; background: #000a; font-size: 15px; }
+    #joystick { position: fixed; left: 22px; bottom: max(25px, env(safe-area-inset-bottom)); width: 128px; height: 128px; border: 3px solid #ffffff99; border-radius: 50%; background: #0004; }
+    #knob { position: absolute; left: 32px; top: 32px; width: 58px; height: 58px; border-radius: 50%; background: #ffffffdd; }
+    button { font: 800 16px system-ui; cursor: pointer; }
+    #action { position: fixed; right: 22px; bottom: max(35px, env(safe-area-inset-bottom)); min-width: 110px; height: 82px; padding: 0 14px; border: 3px solid #fff9; border-radius: 44px; background: #ffb800; color: #3a2600; }
+    #empire { position: fixed; top: max(60px, calc(env(safe-area-inset-top) + 52px)); left: 12px; border: 0; border-radius: 20px; padding: 8px 14px; background: #ffb800; color: #3a2600; }
+    #modal { position: fixed; inset: 0; z-index: 3; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: #fff; background: #000c; }
+    #modal h2 { margin: 0; text-align: center; }
+    #items { display: flex; flex-direction: column; gap: 8px; width: min(90vw, 380px); max-height: 65vh; overflow-y: auto; }
+    .item { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 12px 14px; border: 0; border-radius: 14px; background: white; color: #222; text-align: left; }
+    .item span:last-child { color: #9a6d00; white-space: nowrap; }
+    #close { padding: 10px 28px; border: 0; border-radius: 24px; background: #ffb800; }
+    @media (max-width: 420px) { .pill { font-size: 13px; padding: 8px 10px; } #joystick { width: 112px; height: 112px; } #knob { left: 26px; top: 26px; } }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud"><div id="cash" class="pill">💰 $0</div><div id="message" class="pill">Collect cash 💵</div></div>
+  <button id="empire">💼 Empire</button>
+  <div id="joystick"><div id="knob"></div></div>
+  <button id="action" disabled>—</button>
+  <div id="modal"><h2 id="modalTitle"></h2><div id="items"></div><button id="close">Close</button></div>
+  <script>
+    (() => {
+      const canvas = document.querySelector("#game");
+      const ctx = canvas.getContext("2d");
+      const cashLabel = document.querySelector("#cash");
+      const message = document.querySelector("#message");
+      const action = document.querySelector("#action");
+      const modal = document.querySelector("#modal");
+      const items = document.querySelector("#items");
+      const W = 1400, H = 1000;
+      const player = { x: 700, y: 570, a: 0 };
+      const keys = new Set();
+      const input = { x: 0, y: 0 };
+      const prices = { bike: 300, car: 800, heli: 2000 };
+      const vehicles = [
+        { kind: "bike", x: 280, y: 590, emoji: "🏍️", speed: 240 },
+        { kind: "car", x: 470, y: 590, emoji: "🚘", speed: 320 },
+        { kind: "heli", x: 1150, y: 200, emoji: "🚁", speed: 380 }
+      ];
+      const businesses = [
+        { name: "Juice Stall", emoji: "🍹", cost: 200, income: 2 },
+        { name: "Mobile Shop", emoji: "📱", cost: 1000, income: 8 },
+        { name: "Restaurant", emoji: "🍔", cost: 4000, income: 25 },
+        { name: "Hotel", emoji: "🏨", cost: 15000, income: 90 }
+      ];
+      const outfits = [
+        { name: "White Suit", color: "#fff", price: 0 },
+        { name: "Gold Suit", color: "#f5d36a", price: 200 },
+        { name: "Black Suit", color: "#222", price: 400 },
+        { name: "Red Suit", color: "#d83a3a", price: 600 }
+      ];
+      const cars = [
+        { name: "Gold Sedan", color: "#e8b923", price: 800 },
+        { name: "Red Sports", color: "#e03030", price: 1500 },
+        { name: "Black SUV", color: "#222", price: 2500 },
+        { name: "Blue Hyper", color: "#2a7bff", price: 5000 }
+      ];
+      let state;
+      try {
+        state = JSON.parse(localStorage.getItem("lionBossLife") || "null");
+      } catch {
+        state = null;
+      }
+      state = state || { cash: 0, owned: {}, businessLevels: [0, 0, 0, 0], outfits: [true, false, false, false], outfit: 0, cars: [false, false, false, false], car: 0 };
+      state.businessLevels = Array.isArray(state.businessLevels) ? state.businessLevels : [0, 0, 0, 0];
+      state.outfits = Array.isArray(state.outfits) ? state.outfits : [true, false, false, false];
+      state.cars = Array.isArray(state.cars) ? state.cars : [false, false, false, false];
+      let ride = null, nearby = null, elapsed = 0, lastTime = 0, noticeUntil = 0;
+      let coins = [];
+      const trees = Array.from({ length: 34 }, (_, i) => ({ x: (i * 397 + 80) % W, y: (i * 251 + 40) % H, r: 18 + i % 4 * 5 })).filter(t => t.y < 520 || t.y > 780);
+      const save = () => {
+        try { localStorage.setItem("lionBossLife", JSON.stringify(state)); } catch {}
+      };
+      const say = text => { message.textContent = text; noticeUntil = performance.now() + 2300; };
+      const income = () => businesses.reduce((sum, b, i) => sum + b.income * (state.businessLevels[i] || 0), 0);
+      const spawnCoin = () => {
+        let c;
+        do { c = { x: 30 + Math.random() * (W - 60), y: 30 + Math.random() * (H - 60) }; }
+        while ((c.x > 460 && c.x < 940 && c.y > 90 && c.y < 320) || (c.x > 1000 && c.x < 1300 && c.y > 350 && c.y < 560));
+        return c;
+      };
+      coins = Array.from({ length: 24 }, spawnCoin);
+      const fit = () => {
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        canvas.width = innerWidth * dpr;
+        canvas.height = innerHeight * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+      addEventListener("resize", fit);
+      fit();
+
+      function openShop(title, choices, onChoose) {
+        document.querySelector("#modalTitle").textContent = title;
+        items.replaceChildren();
+        choices.forEach(choice => {
+          const button = document.createElement("button");
+          button.className = "item";
+          button.innerHTML = `<span>${choice.label}</span><span>${choice.value}</span>`;
+          button.addEventListener("click", () => onChoose(choice));
+          items.append(button);
+        });
+        modal.style.display = "flex";
+      }
+      function closeShop() { modal.style.display = "none"; }
+      document.querySelector("#close").addEventListener("click", closeShop);
+      document.querySelector("#empire").addEventListener("click", () => {
+        openShop("💼 Empire · $" + income() + "/sec", businesses.map((b, i) => {
+          const level = state.businessLevels[i] || 0;
+          return { label: `${b.emoji} ${b.name} · Lv ${level}`, value: `${level ? "Upgrade" : "Buy"} $${Math.round(b.cost * 1.6 ** level)} (+$${b.income}/s)`, index: i };
+        }), choice => {
+          const b = businesses[choice.index], level = state.businessLevels[choice.index] || 0, cost = Math.round(b.cost * 1.6 ** level);
+          if (state.cash < cost) { say(`Need $${cost - state.cash} more`); return; }
+          state.cash -= cost; state.businessLevels[choice.index] = level + 1; save(); updateCash();
+          document.querySelector("#modalTitle").textContent = "💼 Empire · $" + income() + "/sec";
+          say(`${b.name} upgraded!`);
+        });
+      });
+
+      function updateCash() { cashLabel.textContent = "💰 $" + Math.floor(state.cash); }
+      function pointerVector(e) {
+        const r = joystick.getBoundingClientRect();
+        let dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+        const distance = Math.hypot(dx, dy), max = r.width * 0.39;
+        if (distance > max) { dx *= max / distance; dy *= max / distance; }
+        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        input.x = dx / max; input.y = dy / max;
+      }
+      const joystick = document.querySelector("#joystick"), knob = document.querySelector("#knob");
+      let pointerId = null;
+      joystick.addEventListener("pointerdown", e => { pointerId = e.pointerId; joystick.setPointerCapture(pointerId); pointerVector(e); e.preventDefault(); });
+      joystick.addEventListener("pointermove", e => { if (e.pointerId === pointerId) pointerVector(e); });
+      ["pointerup", "pointercancel"].forEach(type => joystick.addEventListener(type, () => {
+        pointerId = null; input.x = input.y = 0; knob.style.transform = "";
+      }));
+      addEventListener("keydown", e => keys.add(e.key.toLowerCase()));
+      addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+      function activate() {
+        if (ride) {
+          ride = null;
+          player.x += 38;
+          say("Walking 🚶");
+          return;
+        }
+        if (!nearby) return;
+        if (nearby.kind === "vehicle") {
+          const v = nearby.vehicle;
+          if (!state.owned[v.kind]) {
+            if (state.cash < prices[v.kind]) { say(`Need $${prices[v.kind] - state.cash} more`); return; }
+            state.cash -= prices[v.kind]; state.owned[v.kind] = true; save();
+          }
+          ride = v; say("Riding " + v.emoji); return;
+        }
+        if (nearby.kind === "outfit") openShop("👔 Outfit Shop", outfits.map((o, i) => ({
+          label: `${o.name}${state.outfit === i ? " · Equipped" : ""}`,
+          value: state.outfits[i] ? (state.outfit === i ? "Equipped" : "Equip") : `$${o.price}`,
+          index: i
+        })), choice => {
+          const o = outfits[choice.index];
+          if (!state.outfits[choice.index]) {
+            if (state.cash < o.price) { say(`Need $${o.price - state.cash} more`); return; }
+            state.cash -= o.price; state.outfits[choice.index] = true;
+          }
+          state.outfit = choice.index; save(); updateCash(); say(o.name + " equipped");
+        });
+        if (nearby.kind === "showroom") openShop("🚘 Car Showroom", cars.map((car, i) => ({
+          label: car.name + (state.car === i && state.cars[i] ? " · Selected" : ""),
+          value: state.cars[i] ? (state.car === i ? "Selected" : "Select") : `$${car.price}`,
+          index: i
+        })), choice => {
+          const car = cars[choice.index];
+          if (!state.cars[choice.index]) {
+            if (state.cash < car.price) { say(`Need $${car.price - state.cash} more`); return; }
+            state.cash -= car.price; state.cars[choice.index] = true;
+          }
+          state.car = choice.index; state.owned.car = true; save(); updateCash(); say(car.name + " selected");
+        });
+      }
+      action.addEventListener("click", activate);
+      function draw(t) {
+        const w = innerWidth, h = innerHeight, scale = Math.max(.65, Math.min(w, h) / 440);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = "#3c8a2e"; ctx.fillRect(0, 0, w, h);
+        ctx.setTransform(scale, 0, 0, scale, w / 2 - player.x * scale, h / 2 - player.y * scale);
+        for (let i = 0; i < 60; i++) { ctx.fillStyle = i % 2 ? "#46a036" : "#438f32"; ctx.fillRect(i * 211 % W, i * 127 % H, 40, 20); }
+        ctx.fillStyle = "#4a4d55"; ctx.fillRect(0, 640, W, 110);
+        ctx.fillStyle = "#ffd23f"; for (let i = 0; i < W; i += 70) ctx.fillRect(i, 692, 36, 6);
+        ctx.fillStyle = "#e6d9bd"; ctx.fillRect(420, 320, 560, 250);
+        ctx.fillStyle = "#2fb4e8"; ctx.beginPath(); ctx.roundRect(1020, 380, 260, 160, 38); ctx.fill();
+        ctx.fillStyle = "#555"; ctx.beginPath(); ctx.arc(1150, 200, 66, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#ffd23f"; ctx.font = "800 58px system-ui"; ctx.textAlign = "center"; ctx.fillText("H", 1150, 220);
+        trees.forEach(tree => { ctx.fillStyle = "#1f6b1f"; ctx.beginPath(); ctx.arc(tree.x, tree.y, tree.r, 0, 7); ctx.fill(); ctx.fillStyle = "#2e8b2e"; ctx.beginPath(); ctx.arc(tree.x - 4, tree.y - 4, tree.r * .6, 0, 7); ctx.fill(); });
+        ctx.fillStyle = "#f3ecdf"; ctx.fillRect(480, 100, 440, 210); ctx.fillStyle = "#c58b3a"; ctx.fillRect(480, 100, 440, 18);
+        ctx.fillStyle = "#1b1b1b"; ctx.fillRect(560, 138, 280, 50); ctx.fillStyle = "#ffd23f"; ctx.font = "800 24px system-ui"; ctx.fillText("🦁 LION BOSS", 700, 172);
+        ctx.fillStyle = "#7ad0ff"; for (let i = 0; i < 6; i++) ctx.fillRect(500 + i * 68, 220, 44, 50);
+        ctx.fillStyle = "#5a3418"; ctx.fillRect(672, 270, 56, 40);
+        ctx.fillStyle = "#bbb"; ctx.beginPath(); ctx.arc(700, 430, 50, 0, 7); ctx.fill(); ctx.fillStyle = "#4cc3f5"; ctx.beginPath(); ctx.arc(700, 430, 40, 0, 7); ctx.fill();
+        ctx.fillStyle = "#7d3c98"; ctx.fillRect(60, 330, 160, 110); ctx.fillStyle = "#f1c40f"; ctx.fillRect(60, 330, 160, 14); ctx.fillStyle = "#fff"; ctx.font = "800 16px system-ui"; ctx.fillText("👔 OUTFITS", 140, 385);
+        ctx.fillStyle = "#dfe6ee"; ctx.fillRect(820, 790, 320, 150); ctx.fillStyle = "#1b1b1b"; ctx.fillRect(820, 790, 320, 18); ctx.fillStyle = "#ffd23f"; ctx.font = "800 14px system-ui"; ctx.fillText("CAR SHOWROOM", 980, 804); ctx.font = "34px serif"; ctx.fillText("🚘 🏎️ 🚙", 980, 866);
+        vehicles.forEach(v => { ctx.font = "32px serif"; ctx.fillText(v.emoji, v.x, v.y + 10); });
+        coins.forEach(c => { ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(c.x, c.y + Math.sin(t * 4 + c.x) * 2, 9, 0, 7); ctx.fill(); ctx.strokeStyle = "#b8860b"; ctx.stroke(); ctx.fillStyle = "#b8860b"; ctx.font = "800 11px system-ui"; ctx.fillText("$", c.x, c.y + 4); });
+        if (ride) { ctx.font = "25px serif"; ctx.fillText("🦁", player.x, player.y - 12); }
+        else {
+          ctx.fillStyle = outfits[state.outfit]?.color || "#fff";
+          ctx.beginPath(); ctx.arc(player.x, player.y, 13, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = "#d9a52b"; ctx.lineWidth = 3; ctx.stroke();
+          ctx.font = "25px serif"; ctx.fillText("🦁", player.x, player.y + 7);
+        }
+        ctx.textAlign = "left";
+      }
+      function loop(now) {
+        const dt = Math.min(.05, (now - (lastTime || now)) / 1000); lastTime = now;
+        let dx = input.x, dy = input.y;
+        if (keys.has("a") || keys.has("arrowleft")) dx--;
+        if (keys.has("d") || keys.has("arrowright")) dx++;
+        if (keys.has("w") || keys.has("arrowup")) dy--;
+        if (keys.has("s") || keys.has("arrowdown")) dy++;
+        const magnitude = Math.min(1, Math.hypot(dx, dy));
+        if (magnitude > .05) {
+          const speed = ride ? ride.speed : 130, target = ride || player;
+          target.x = Math.max(12, Math.min(W - 12, target.x + dx / Math.hypot(dx, dy) * speed * magnitude * dt));
+          target.y = Math.max(12, Math.min(H - 12, target.y + dy / Math.hypot(dx, dy) * speed * magnitude * dt));
+          if (ride) { player.x = ride.x; player.y = ride.y; }
+        }
+        for (let i = 0; i < coins.length; i++) {
+          if (Math.hypot(coins[i].x - player.x, coins[i].y - player.y) < 28) { state.cash += 10; coins[i] = spawnCoin(); save(); }
+        }
+        nearby = null;
+        if (!ride) {
+          for (const v of vehicles) if (Math.hypot(v.x - player.x, v.y - player.y) < 60) nearby = { kind: "vehicle", vehicle: v };
+          if (!nearby && Math.hypot(140 - player.x, 385 - player.y) < 65) nearby = { kind: "outfit" };
+          if (!nearby && Math.hypot(980 - player.x, 850 - player.y) < 75) nearby = { kind: "showroom" };
+        }
+        action.disabled = !ride && !nearby;
+        action.textContent = ride ? "Exit" : nearby?.kind === "vehicle" ? (state.owned[nearby.vehicle.kind] ? "Ride" : `Buy $${prices[nearby.vehicle.kind]}`) : nearby ? "Open" : "—";
+        elapsed += dt;
+        if (elapsed >= 1) { state.cash += Math.floor(income() * elapsed); elapsed %= 1; save(); }
+        updateCash();
+        if (performance.now() > noticeUntil) message.textContent = nearby?.kind === "vehicle" ? nearby.vehicle.emoji + " Vehicle nearby" : "Collect cash 💵";
+        draw(now / 1000);
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
