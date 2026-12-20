@@ -94,6 +94,8 @@
       state.coinsCollected = Math.max(0, Number(state.coinsCollected) || 0);
       state.thugKills = Math.max(0, Number(state.thugKills) || 0);
       state.donKills = Math.max(0, Number(state.donKills) || 0);
+      state.bossDefeated = Boolean(state.bossDefeated);
+      state.tigerDefeated = Boolean(state.tigerDefeated);
       let ride = null, nearby = null, elapsed = 0, lastTime = 0, noticeUntil = 0, hitCooldown = 0, punchFx = 0, lastDamage = 10;
       let coins = [];
       const player = { x: 700, y: 570, a: 0, hp: 100 };
@@ -107,11 +109,17 @@
       const enemies = [];
       const effects = [];
       const boss = { x: 260, y: 200, hp: 100, cooldown: 0, active: false };
+      const tigerBoss = { x: 260, y: 200, hp: 150 + 50 * state.level, cooldown: 0, active: false };
+      const buildings = [
+        { name: "mansion", x: 480, y: 100, w: 440, h: 210, depth: 24 },
+        { name: "outfit shop", x: 60, y: 330, w: 160, h: 110, depth: 16 },
+        { name: "car showroom", x: 820, y: 790, w: 320, h: 150, depth: 22 }
+      ];
       const missions = [
         { text: "Collect 15 coins 💵", done: () => state.coinsCollected >= 15, reward: 100 },
         { text: "Walk to the pool 🏊", done: () => distance(player, { x: 1150, y: 460 }) < 50, reward: 150 },
         { text: "Ride a vehicle to the helipad 🚁", done: () => ride && distance(player, { x: 1150, y: 200 }) < 70, reward: 250 },
-        { text: "Visit the car showroom 🚘", done: () => distance(player, { x: 980, y: 850 }) < 70, reward: 200 },
+        { text: "Visit the car showroom 🚘", done: () => distance(player, { x: 980, y: 765 }) < 70, reward: 200 },
         { text: "Defeat the Rhino boss 🦏", done: () => state.bossDefeated, reward: 1000 },
         { text: "Rob 3 thugs 🥷", done: () => state.thugKills >= 3, reward: 300 },
         { text: "Beat a Rival Don 😈", done: () => state.donKills >= 1, reward: 1500 },
@@ -134,7 +142,10 @@
         { text: "Buy a Casino 🎰", done: () => state.businessLevels[4] > 0, reward: 5000 },
         { text: "Hold $100,000 cash", done: () => state.cash >= 100000, reward: 8000 },
         { text: "Buy the Blue Hyper 🏎️", done: () => state.cars[3], reward: 6000 },
-        { text: "Become a Billionaire 👑", done: () => state.cash >= 1000000, reward: 100000 }
+        { text: "Become a Billionaire 👑", done: () => state.cash >= 1000000, reward: 100000 },
+        { text: "Defeat 10 thugs 🥷", done: () => state.thugKills >= 10, reward: 5000 },
+        { text: "Defeat 3 Rival Dons 😈", done: () => state.donKills >= 3, reward: 10000 },
+        { text: "Defeat the Tiger King 🐅", done: () => state.tigerDefeated, reward: 25000 }
       ];
       const trees = Array.from({ length: 34 }, (_, i) => ({ x: (i * 397 + 80) % W, y: (i * 251 + 40) % H, r: 18 + i % 4 * 5 })).filter(t => t.y < 520 || t.y > 780);
       const save = () => {
@@ -145,6 +156,7 @@
       const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
       const xpNeeded = () => 40 + 25 * (state.level - 1);
       const enemyMaxHp = enemy => enemy.big ? 60 + 30 * state.level : 24 + 12 * state.level;
+      const tigerMaxHp = () => 150 + 50 * state.level;
       function addXp(amount) {
         state.xp += amount;
         let leveled = false;
@@ -159,11 +171,70 @@
         save();
       }
       function blockedPoint(x, y) {
-        return (x > 460 && x < 940 && y > 80 && y < 330) ||
+        return buildings.some(building => x > building.x && x < building.x + building.w + building.depth &&
+          y > building.y && y < building.y + building.h + building.depth) ||
           (x > 1000 && x < 1300 && y > 350 && y < 560) ||
-          (x > 800 && x < 1160 && y > 770 && y < 950) ||
-          (x > 50 && x < 230 && y > 320 && y < 450) ||
           distance({ x, y }, { x: 700, y: 430 }) < 65;
+      }
+      function collidesWithBuilding(x, y, radius = 12) {
+        return buildings.some(building =>
+          x + radius > building.x && x - radius < building.x + building.w + building.depth &&
+          y + radius > building.y && y - radius < building.y + building.h + building.depth);
+      }
+      function moveActor(actor, dx, dy, radius = 12, canFly = false) {
+        const nextX = Math.max(radius, Math.min(W - radius, actor.x + dx));
+        if (canFly || !collidesWithBuilding(nextX, actor.y, radius)) actor.x = nextX;
+        const nextY = Math.max(radius, Math.min(H - radius, actor.y + dy));
+        if (canFly || !collidesWithBuilding(actor.x, nextY, radius)) actor.y = nextY;
+      }
+      function findExitSpot(vehicle) {
+        for (const [dx, dy] of [[0, 48], [0, -48], [-48, 0], [48, 0], [-48, 48], [48, 48], [-48, -48], [48, -48]]) {
+          const x = Math.max(12, Math.min(W - 12, vehicle.x + dx));
+          const y = Math.max(12, Math.min(H - 12, vehicle.y + dy));
+          if (!collidesWithBuilding(x, y, 24)) return { x, y };
+        }
+        return { x: player.x, y: player.y };
+      }
+      function drawBlock(building, face, side, roof) {
+        const { x, y, w, h, depth } = building;
+        ctx.fillStyle = "#0004";
+        ctx.fillRect(x + 10, y + depth + 8, w + depth, h + depth);
+        ctx.fillStyle = side;
+        ctx.beginPath();
+        ctx.moveTo(x + w, y + depth);
+        ctx.lineTo(x + w + depth, y);
+        ctx.lineTo(x + w + depth, y + h);
+        ctx.lineTo(x + w, y + h + depth);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = face;
+        ctx.fillRect(x, y + depth, w, h);
+        ctx.fillStyle = roof;
+        ctx.beginPath();
+        ctx.moveTo(x, y + depth);
+        ctx.lineTo(x + depth, y);
+        ctx.lineTo(x + w + depth, y);
+        ctx.lineTo(x + w, y + depth);
+        ctx.closePath();
+        ctx.fill();
+      }
+      function drawBuildings() {
+        const [mansion, outfitShop, showroom] = buildings;
+        drawBlock(mansion, "#f3ecdf", "#cfc3ae", "#c58b3a");
+        ctx.fillStyle = "#1b1b1b"; ctx.fillRect(560, 162, 280, 50);
+        ctx.fillStyle = "#ffd23f"; ctx.font = "800 24px system-ui"; ctx.textAlign = "center"; ctx.fillText("🦁 LION BOSS", 700, 196);
+        ctx.fillStyle = "#7ad0ff"; for (let i = 0; i < 6; i++) ctx.fillRect(500 + i * 68, 244, 44, 50);
+        ctx.fillStyle = "#5a3418"; ctx.fillRect(672, 294, 56, 40);
+
+        drawBlock(outfitShop, "#7d3c98", "#542766", "#f1c40f");
+        ctx.fillStyle = "#fff"; ctx.font = "800 16px system-ui"; ctx.textAlign = "center"; ctx.fillText("👔 OUTFITS", 140, 400);
+        ctx.fillStyle = "#4a235a"; ctx.fillRect(120, 415, 40, 35);
+
+        drawBlock(showroom, "#dfe6ee", "#aebac7", "#1b1b1b");
+        ctx.fillStyle = "#8fd3f5"; ctx.fillRect(836, 828, 288, 70);
+        ctx.fillStyle = "#ffd23f"; ctx.font = "800 14px system-ui"; ctx.textAlign = "center"; ctx.fillText("CAR SHOWROOM", 980, 816);
+        ctx.font = "34px serif"; ctx.fillText("🚘 🏎️ 🚙", 980, 880);
+        ctx.textAlign = "left";
       }
       function spawnPoint(minDistance = 180) {
         for (let attempt = 0; attempt < 120; attempt++) {
@@ -177,10 +248,11 @@
         return { ...point, hp: big ? 60 + 30 * state.level : 24 + 12 * state.level, big, dead: 0, cooldown: 0 };
       }
       const spawnCoin = () => {
-        let c;
-        do { c = { x: 30 + Math.random() * (W - 60), y: 30 + Math.random() * (H - 60) }; }
-        while ((c.x > 460 && c.x < 940 && c.y > 90 && c.y < 320) || (c.x > 1000 && c.x < 1300 && c.y > 350 && c.y < 560));
-        return c;
+        for (let attempt = 0; attempt < 120; attempt++) {
+          const coin = { x: 30 + Math.random() * (W - 60), y: 30 + Math.random() * (H - 60) };
+          if (!blockedPoint(coin.x, coin.y)) return coin;
+        }
+        return { x: 700, y: 600 };
       };
       coins = Array.from({ length: 24 }, spawnCoin);
       for (let i = 0; i < 9; i++) enemies.push(createEnemy(i >= 7));
@@ -189,6 +261,10 @@
         foods.push({ ...point, kind: food.kind, emoji: food.emoji });
       }
       if (state.mission === 4 && !state.bossDefeated) boss.active = true;
+      if (state.mission === missions.length - 1 && !state.tigerDefeated) {
+        tigerBoss.active = true;
+        tigerBoss.hp = tigerMaxHp();
+      }
       const fit = () => {
         const dpr = Math.min(devicePixelRatio || 1, 2);
         canvas.width = innerWidth * dpr;
@@ -246,8 +322,10 @@
 
       function activate() {
         if (ride) {
+          const exit = findExitSpot(ride);
           ride = null;
-          player.x += 38;
+          player.x = exit.x;
+          player.y = exit.y;
           say("Walking 🚶");
           return;
         }
@@ -291,6 +369,22 @@
         hitCooldown = .38;
         punchFx = .22;
         const damage = (12 + 3 * (state.level - 1)) * (powers.strength > 0 ? 2 : 1);
+        const activeBosses = [
+          boss.active && boss.hp > 0 ? { ref: boss, kind: "rhino", emoji: "🦏", xp: 100 } : null,
+          tigerBoss.active && tigerBoss.hp > 0 ? { ref: tigerBoss, kind: "tiger", emoji: "🐅", xp: 250 } : null
+        ].filter(Boolean);
+        const targetBoss = activeBosses.find(candidate => distance(player, candidate.ref) < 84);
+        if (targetBoss) {
+          targetBoss.ref.hp -= damage;
+          if (targetBoss.ref.hp <= 0) {
+            if (targetBoss.kind === "rhino") state.bossDefeated = true;
+            else state.tigerDefeated = true;
+            addXp(targetBoss.xp);
+            say(`🏆 ${targetBoss.emoji} boss defeated!`);
+            save();
+          } else say(`💥 Hit the ${targetBoss.kind === "rhino" ? "Rhino" : "Tiger King"}!`);
+          return;
+        }
         let target = null, nearest = 78;
         enemies.forEach(enemy => {
           if (enemy.dead > 0) return;
@@ -298,10 +392,9 @@
           if (d < nearest) { target = enemy; nearest = d; }
         });
         if (target) {
-          target.hp -= damage;
           const d = Math.max(nearest, 1);
-          target.x += (target.x - player.x) / d * 22;
-          target.y += (target.y - player.y) / d * 22;
+          target.hp -= damage;
+          moveActor(target, (target.x - player.x) / d * 22, (target.y - player.y) / d * 22, 10);
           if (target.hp <= 0) {
             target.dead = 8;
             const reward = target.big ? 500 : 30 + Math.floor(Math.random() * 90);
@@ -312,19 +405,6 @@
             addXp(target.big ? 60 : 12);
             save();
             say(`💰 Robbed $${reward} from ${target.big ? "the Rival Don" : "a thug"}!`);
-          }
-          return;
-        }
-        if (boss.active && boss.hp > 0 && distance(player, boss) < 82) {
-          boss.hp -= damage;
-          if (boss.hp <= 0) {
-            state.bossDefeated = true;
-            state.cash += 1000;
-            addXp(100);
-            say("🏆 Rhino boss defeated! +$1000");
-            save();
-          } else {
-            say("💥 Hit the Rhino!");
           }
         }
       }
@@ -342,13 +422,8 @@
         ctx.fillStyle = "#555"; ctx.beginPath(); ctx.arc(1150, 200, 66, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#ffd23f"; ctx.font = "800 58px system-ui"; ctx.textAlign = "center"; ctx.fillText("H", 1150, 220);
         trees.forEach(tree => { ctx.fillStyle = "#1f6b1f"; ctx.beginPath(); ctx.arc(tree.x, tree.y, tree.r, 0, 7); ctx.fill(); ctx.fillStyle = "#2e8b2e"; ctx.beginPath(); ctx.arc(tree.x - 4, tree.y - 4, tree.r * .6, 0, 7); ctx.fill(); });
-        ctx.fillStyle = "#f3ecdf"; ctx.fillRect(480, 100, 440, 210); ctx.fillStyle = "#c58b3a"; ctx.fillRect(480, 100, 440, 18);
-        ctx.fillStyle = "#1b1b1b"; ctx.fillRect(560, 138, 280, 50); ctx.fillStyle = "#ffd23f"; ctx.font = "800 24px system-ui"; ctx.fillText("🦁 LION BOSS", 700, 172);
-        ctx.fillStyle = "#7ad0ff"; for (let i = 0; i < 6; i++) ctx.fillRect(500 + i * 68, 220, 44, 50);
-        ctx.fillStyle = "#5a3418"; ctx.fillRect(672, 270, 56, 40);
+        drawBuildings();
         ctx.fillStyle = "#bbb"; ctx.beginPath(); ctx.arc(700, 430, 50, 0, 7); ctx.fill(); ctx.fillStyle = "#4cc3f5"; ctx.beginPath(); ctx.arc(700, 430, 40, 0, 7); ctx.fill();
-        ctx.fillStyle = "#7d3c98"; ctx.fillRect(60, 330, 160, 110); ctx.fillStyle = "#f1c40f"; ctx.fillRect(60, 330, 160, 14); ctx.fillStyle = "#fff"; ctx.font = "800 16px system-ui"; ctx.fillText("👔 OUTFITS", 140, 385);
-        ctx.fillStyle = "#dfe6ee"; ctx.fillRect(820, 790, 320, 150); ctx.fillStyle = "#1b1b1b"; ctx.fillRect(820, 790, 320, 18); ctx.fillStyle = "#ffd23f"; ctx.font = "800 14px system-ui"; ctx.fillText("CAR SHOWROOM", 980, 804); ctx.font = "34px serif"; ctx.fillText("🚘 🏎️ 🚙", 980, 866);
         vehicles.forEach(v => { ctx.font = "32px serif"; ctx.fillText(v.emoji, v.x, v.y + 10); });
         coins.forEach(c => { ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(c.x, c.y + Math.sin(t * 4 + c.x) * 2, 9, 0, 7); ctx.fill(); ctx.strokeStyle = "#b8860b"; ctx.stroke(); ctx.fillStyle = "#b8860b"; ctx.font = "800 11px system-ui"; ctx.fillText("$", c.x, c.y + 4); });
         foods.forEach(food => {
@@ -371,6 +446,13 @@
           ctx.fillStyle = "#000a"; ctx.fillRect(boss.x - 32, boss.y - 39, 64, 7);
           ctx.fillStyle = "#e03030"; ctx.fillRect(boss.x - 32, boss.y - 39, 64 * Math.max(0, boss.hp / 100), 7);
         }
+        if (tigerBoss.active && tigerBoss.hp > 0) {
+          ctx.font = "48px serif"; ctx.fillText("🐅", tigerBoss.x, tigerBoss.y + 14);
+          ctx.fillStyle = "#000a"; ctx.fillRect(tigerBoss.x - 38, tigerBoss.y - 43, 76, 8);
+          ctx.fillStyle = "#ff8c00"; ctx.fillRect(tigerBoss.x - 38, tigerBoss.y - 43,
+            76 * Math.max(0, tigerBoss.hp / tigerMaxHp()), 8);
+          ctx.fillStyle = "#fff"; ctx.font = "800 12px system-ui"; ctx.fillText("TIGER KING", tigerBoss.x, tigerBoss.y - 49);
+        }
         if (ride) { ctx.font = "25px serif"; ctx.fillText("🦁", player.x, player.y - 12); }
         else {
           ctx.fillStyle = outfits[state.outfit]?.color || "#fff";
@@ -392,6 +474,9 @@
           ctx.fillText(effect.text, effect.x, effect.y - (1.2 - effect.time) * 25);
         });
         ctx.globalAlpha = 1;
+        if (buildings.some(building => player.x >= building.x - 16 &&
+          player.x <= building.x + building.w + building.depth + 16 &&
+          player.y < building.y + building.h + building.depth)) drawBuildings();
         ctx.textAlign = "left";
       }
       function loop(now) {
@@ -404,8 +489,9 @@
         const magnitude = Math.min(1, Math.hypot(dx, dy));
         if (magnitude > .05) {
           const speed = ride ? ride.speed : 130 * (powers.speed > 0 ? 1.5 : 1), target = ride || player;
-          target.x = Math.max(12, Math.min(W - 12, target.x + dx / Math.hypot(dx, dy) * speed * magnitude * dt));
-          target.y = Math.max(12, Math.min(H - 12, target.y + dy / Math.hypot(dx, dy) * speed * magnitude * dt));
+          const stepX = dx / Math.hypot(dx, dy) * speed * magnitude * dt;
+          const stepY = dy / Math.hypot(dx, dy) * speed * magnitude * dt;
+          moveActor(target, stepX, stepY, ride ? 18 : 24, ride?.kind === "heli");
           if (ride) { player.x = ride.x; player.y = ride.y; }
         }
         for (let i = 0; i < coins.length; i++) {
@@ -443,8 +529,8 @@
           const chaseSpeed = Math.min(110, (enemy.big ? 65 : 50) + 8 * state.level);
           enemy.cooldown -= dt;
           if (d < 420 && d > 32) {
-            enemy.x += (player.x - enemy.x) / d * chaseSpeed * dt;
-            enemy.y += (player.y - enemy.y) / d * chaseSpeed * dt;
+            moveActor(enemy, (player.x - enemy.x) / d * chaseSpeed * dt,
+              (player.y - enemy.y) / d * chaseSpeed * dt, 10);
           }
           if (d < (inVehicle ? 110 : 38) && enemy.cooldown <= 0) {
             const hit = (enemy.big ? 6 + 3 * state.level : 3 + 2 * state.level) *
@@ -453,23 +539,27 @@
             if (inVehicle) enemy.fire = .2;
           }
         });
-        if (boss.active && boss.hp > 0) {
-          const d = distance(player, boss);
+        [boss, tigerBoss].forEach(enemyBoss => {
+          if (!enemyBoss.active || enemyBoss.hp <= 0) return;
+          const d = distance(player, enemyBoss);
           if (d > 34) {
-            boss.x += (player.x - boss.x) / d * 95 * dt;
-            boss.y += (player.y - boss.y) / d * 95 * dt;
+            const speed = enemyBoss === tigerBoss ? 115 : 95;
+            moveActor(enemyBoss, (player.x - enemyBoss.x) / d * speed * dt,
+              (player.y - enemyBoss.y) / d * speed * dt, 18);
           }
-          boss.cooldown -= dt;
-          if (d < 42 && boss.cooldown <= 0) {
-            player.hp -= 10 * (powers.shield > 0 ? .4 : 1);
-            lastDamage = 0; boss.cooldown = .9;
+          enemyBoss.cooldown -= dt;
+          if (d < 42 && enemyBoss.cooldown <= 0) {
+            const damage = enemyBoss === tigerBoss ? 14 + 2 * state.level : 10;
+            player.hp -= damage * (powers.shield > 0 ? .4 : 1);
+            lastDamage = 0; enemyBoss.cooldown = enemyBoss === tigerBoss ? .75 : .9;
           }
-        }
+        });
         if (player.hp <= 0) {
           player.hp = 100;
           state.cash = Math.max(0, state.cash - Math.floor(state.cash * .05));
           player.x = 700; player.y = 570; ride = null; lastDamage = 0;
           if (boss.active && !state.bossDefeated) { boss.hp = 100; boss.x = 260; boss.y = 200; }
+          if (tigerBoss.active && !state.tigerDefeated) { tigerBoss.hp = tigerMaxHp(); tigerBoss.x = 260; tigerBoss.y = 200; }
           say("Knocked out! Lost 5% cash 😵"); save();
         }
         lastDamage += dt;
@@ -478,8 +568,8 @@
         nearby = null;
         if (!ride) {
           for (const v of vehicles) if (Math.hypot(v.x - player.x, v.y - player.y) < 60) nearby = { kind: "vehicle", vehicle: v };
-          if (!nearby && Math.hypot(140 - player.x, 385 - player.y) < 65) nearby = { kind: "outfit" };
-          if (!nearby && Math.hypot(980 - player.x, 850 - player.y) < 75) nearby = { kind: "showroom" };
+          if (!nearby && Math.hypot(140 - player.x, 475 - player.y) < 65) nearby = { kind: "outfit" };
+          if (!nearby && Math.hypot(980 - player.x, 765 - player.y) < 75) nearby = { kind: "showroom" };
         }
         action.disabled = !ride && !nearby;
         action.textContent = ride ? "Exit" : nearby?.kind === "vehicle" ? (state.owned[nearby.vehicle.kind] ? "Ride" : `Buy $${prices[nearby.vehicle.kind]}`) : nearby ? "Open" : "—";
@@ -490,6 +580,10 @@
           state.cash += mission.reward; state.mission++;
           addXp(25); save(); say(`✅ Mission complete! +$${mission.reward}`);
           if (state.mission === 4 && !state.bossDefeated) { boss.active = true; boss.hp = 100; }
+          if (state.mission === missions.length - 1 && !state.tigerDefeated) {
+            tigerBoss.active = true; tigerBoss.hp = tigerMaxHp();
+            say("🐅 The Tiger King has entered the arena!");
+          }
         }
         updateCash();
         const activePowers = Object.entries(powers).filter(([, time]) => time > 0).map(([kind, time]) =>
